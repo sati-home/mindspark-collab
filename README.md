@@ -20,7 +20,7 @@ browser ──▶ your forge: map JSON commits with your own token, exactly as w
 - **Maps stay in git.** The companion holds room state only - snapshots, access lists, presence. It never sees a repository token.
 - **Identity comes from your forge.** A user's forge token is verified once against `ALLOWED_INSTANCES` and turned into a 12-hour signed identity (`gitlab:<host>:<id>` and so on), which drives named collaborators, roles and revoke.
 - **Live sessions are relayed, not stored.** A room that has an access list is gated on the WebSocket too: the app sends its identity on the upgrade, joining needs read access, storing a snapshot or relaying an edit needs write access. A room without an access list (a live session of an unpublished map) is open to anyone who has its id, as with the upstream worker; set `REQUIRE_IDENTITY=1` to close that as well.
-- **Limits.** Request bodies are capped (2 MiB on the collab API), sign-in and writes are rate limited per client, sockets are capped in total and per room, and silent sockets are reaped.
+- **Limits.** Request bodies are capped (2 MiB on the collab API), a socket frame carries at most 4 MiB (the app sends a larger map in parts), sign-in and writes are rate limited per client, sockets are capped in total and per room, and silent sockets are reaped.
 
 ## Run
 

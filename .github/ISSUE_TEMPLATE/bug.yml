@@ -11,7 +11,7 @@ body:
     attributes:
       label: Companion version
       description: The image tag you run (`docker inspect` or the compose file), or the commit if you built it yourself.
-      placeholder: ghcr.io/sati-home/mindspark-collab:0.2.0
+      placeholder: ghcr.io/sati-home/mindspark-collab:0.3.0
     validations:
       required: true
   - type: input
@@ -19,7 +19,7 @@ body:
     attributes:
       label: MindSpark pin
       description: The value of `.upstream-ref` for that version, or the MindSpark commit if you changed the pin.
-      placeholder: b0e4b62
+      placeholder: 8ab37c6
   - type: dropdown
     id: forge
     attributes:

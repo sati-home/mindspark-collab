@@ -7,7 +7,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        MINDSPARK_REF: ${MINDSPARK_REF:-b0e4b6298b8292dc62ae5c318d742c6100eaef6a}
+        MINDSPARK_REF: ${MINDSPARK_REF:-8ab37c6a1843e86d79cdc2c81c8b3646549e9853}
     container_name: mindspark-collab
     restart: unless-stopped
     env_file: .env

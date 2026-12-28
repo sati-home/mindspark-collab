@@ -5,8 +5,8 @@ import http from 'node:http';
 import { readFileSync, statSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join, sep, extname } from 'node:path';
-import { handleCollabHttp } from '../../upstream/collab-http.js';
-import { verifyJWT, authorizeRequest } from '../../upstream/auth-core.js';
+import { handleCollabHttp, socketAllowed } from '../../upstream/collab-http.js';
+import { verifyJWT } from '../../upstream/auth-core.js';
 import { acceptUpgrade } from './ws.js';
 import { createRooms } from './rooms.js';
 import { createLimits } from './limits.js';
@@ -61,13 +61,14 @@ export function createApp({ publicDir, storage, session, authSecret, allowedInst
   // static files are same-origin by design and carry no CORS headers.
   const cors = allowedOrigin ? { 'Access-Control-Allow-Origin': allowedOrigin, 'Vary': 'Origin',
     'Access-Control-Allow-Methods': 'GET, PUT, PATCH, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Edit-Token, Authorization' } : {};
+    'Access-Control-Allow-Headers': 'Content-Type, X-Edit-Token, Authorization',
+    'Access-Control-Expose-Headers': 'X-Map-Rev' } : {};
   // req is optional: when given, the request's connection is dropped once the
   // response has actually been flushed - never before, or a 413/etc body can
   // race the socket teardown and never reach the client (seen as ECONNRESET).
-  const json = (res, status, body, req) => {
+  const json = (res, status, body, req, extra) => {
     const payload = JSON.stringify(body);
-    res.writeHead(status, { ...SECURITY_HEADERS, ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+    res.writeHead(status, { ...SECURITY_HEADERS, ...cors, ...extra, 'Content-Type': 'application/json; charset=utf-8' });
     if (req) res.end(payload, () => req.destroy()); else res.end(payload);
   };
   // Unauthenticated bodies must never grow unbounded in memory: past the cap, further
@@ -180,8 +181,10 @@ export function createApp({ publicDir, storage, session, authSecret, allowedInst
           try { body = await readBody(req, maxCollabBody); } catch (e) { if (e.code === 'BODY_TOO_LARGE') return json(res, 413, { error: 'body too large' }, req); throw e; }
         }
         const request = new Request('http://collab' + req.url, { method: req.method, headers: req.headers, body });
-        const out = await handleCollabHttp(storage.room(room), env, request);
-        return json(res, out.status, out.body);
+        const out = await rooms.exclusive(room, () => handleCollabHttp(storage.room(room), env, request));
+        // No body: the 204 a poll gets while the map is still at its ?since= revision.
+        if (out.body == null) { res.writeHead(out.status, { ...SECURITY_HEADERS, ...cors, ...out.headers }); return res.end(); }
+        return json(res, out.status, out.body, null, out.headers);
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'method not allowed' });
       serveStatic(req, res);
@@ -198,7 +201,7 @@ export function createApp({ publicDir, storage, session, authSecret, allowedInst
   // minted. A room that has an access list is then gated exactly like the
   // HTTP API: `read` to join, `write` to store a snapshot or relay an op. A
   // room without one (a live session of an unpublished map) stays open, as
-  // upstream's contract has it. An unverifiable token simply means anonymous.
+  // upstream's contract has it, unless it was made with X-Room-Socket: off. An unverifiable token simply means anonymous.
   const refuse = (socket, status, text) => { socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
   async function wsIdentity(url) {
     const token = url.searchParams.get('token');
@@ -206,15 +209,9 @@ export function createApp({ publicDir, storage, session, authSecret, allowedInst
     const p = await verifyJWT(token, authSecret);
     return (p && p.sub != null) ? { sub: String(p.sub), login: p.login || '' } : null;
   }
-  // Decide `need` for a room right now (the ACL may change mid-session, e.g. a
-  // revoke), so this re-reads storage on every call rather than caching.
-  async function wsAllowed(room, identity, need) {
-    const store = storage.room(room);
-    const acl = await store.get('acl');
-    if (!acl) return true;                                                    // no access list: open, per contract
-    const editToken = await store.get('editToken');
-    return authorizeRequest({ acl, editToken, identity, tokenHeader: '', need, allowClaim: false }).ok;
-  }
+  // Upstream decides `need` for a room, re-reading storage on every call: the
+  // ACL may change mid-session (a revoke), and a room may refuse sockets.
+  const wsAllowed = (room, identity, need) => socketAllowed(storage.room(room), identity, need);
   server.on('upgrade', (req, socket, head) => {
     // Same unparseable-target hazard as above, and here there is no response
     // object yet: answer by hand on the raw socket and hang up.

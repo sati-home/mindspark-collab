@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { MAX_FRAME } from '../src/collab/ws.js';
 
 // The bundled app is the pinned MindSpark, unmodified. Everything the
 // companion needs from the client landed upstream (#50 discovery, #52 forge
@@ -57,9 +58,12 @@ test('the pinned upstream sends the identity on the live-session upgrade and res
   const ws = src.indexOf('function wsUrl(r)');
   assert.ok(ws !== -1, 'upstream wsUrl() missing');
   assert.ok(src.indexOf("'?token='+encodeURIComponent(Session.jwt)", ws) !== -1, 'upstream wsUrl() must append ?token=<jwt> when signed in - pinned ref predates #54?');
-  const connect = src.indexOf('async function connect(roomId, asHost)');
-  assert.ok(connect !== -1, 'upstream Collab.connect() must be async');
-  assert.ok(src.indexOf('await ensureCollabIdentity()', connect) !== -1, 'upstream connect() must await ensureCollabIdentity()');
+  // Since MindSpark 1.1.6 connect() hands over to open(), which every reconnect
+  // runs again - so the identity must be awaited there, before the URL is built.
+  const open = src.indexOf('async function open()', ws);
+  assert.ok(open !== -1, 'upstream Collab.open() missing');
+  const idAt = src.indexOf('await ensureCollabIdentity()', open), urlAt = src.indexOf('wsUrl(r)', open);
+  assert.ok(idAt !== -1 && urlAt !== -1 && idAt < urlAt, 'upstream open() must await ensureCollabIdentity() before building the socket URL');
   const live = src.indexOf('async function tryEnterLiveSession');
   assert.ok(live !== -1, 'upstream tryEnterLiveSession() missing');
   const restore = src.indexOf('await CloudStore.tryInit()', live);
@@ -67,4 +71,14 @@ test('the pinned upstream sends the identity on the live-session upgrade and res
   const join = src.indexOf('Collab.join(room)', live);
   assert.ok(restore !== -1 && ident !== -1 && join !== -1 && restore < ident && ident < join,
     'upstream tryEnterLiveSession() must restore the session, ask for an identity, then join');
+});
+
+// The client splits a long message into parts of COLLAB_PART_CHARS characters.
+// A part is JSON inside JSON, so a character costs up to 3 bytes on the wire
+// (UTF-8, or an escaped quote at 2); a part over the frame cap would close the
+// socket with 1009, and the client would reconnect and send it again, forever.
+test('the largest part the pinned client sends fits in one frame', { skip }, () => {
+  const m = app().match(/^const COLLAB_PART_CHARS = (\d+);/m);
+  assert.ok(m, 'upstream COLLAB_PART_CHARS missing - pinned ref predates 1.1.6?');
+  assert.ok(Number(m[1]) * 3 + 1024 <= MAX_FRAME, `parts of ${m[1]} characters can exceed the ${MAX_FRAME} byte frame cap`);
 });

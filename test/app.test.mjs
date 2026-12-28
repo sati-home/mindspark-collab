@@ -425,3 +425,76 @@ describe('config: instance origins', () => {
     assert.throws(() => configFromEnv({ AUTH_SECRET: 'x', ALLOWED_INSTANCES: 'https://gitlab.example/api' }), /bare origins/);
   });
 });
+
+// What the shared-map API gained upstream by MindSpark 1.1.8.
+describe('shared-map revisions and socket-less rooms', () => {
+  const started = [];
+  after(() => started.forEach(s => { s.srv.close(); s.storage.close(); rmSync(s.dir, { recursive: true, force: true }); }));
+  const put = (s, room, map, headers = {}) => fetch(s.base + '/api/collab/' + room, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Edit-Token': 't', ...headers }, body: JSON.stringify(map) });
+  const dial = (s, room) => new Promise((ok, no) => { const w = new WebSocket(s.base.replace('http', 'ws') + '/api/collab/' + room);
+    w.onmessage = e => ok({ w, first: JSON.parse(e.data) }); w.onerror = () => no(new Error('refused')); });
+
+  test('the map revision is sent as X-Map-Rev, and a poll at that revision is an empty 204', async () => {
+    const s = await start(); started.push(s);
+    assert.equal((await put(s, 'rev', { nodes: {} })).headers.get('x-map-rev'), '1');
+    const r = await fetch(s.base + '/api/collab/rev?since=1');
+    assert.equal(r.status, 204);
+    assert.equal(r.headers.get('x-map-rev'), '1');
+    assert.equal(r.headers.get('content-type'), null);
+    assert.equal(await r.text(), '');
+  });
+
+  test('a live snapshot moves the revision, so pollers notice it', async () => {
+    const s = await start(); started.push(s);
+    await put(s, 'live', { nodes: {} });
+    const { w } = await dial(s, 'live');
+    w.send(JSON.stringify({ t: 'snapshot', map: { title: 'live edit', nodes: {} } }));
+    let r; for (let i = 0; i < 50; i++) { r = await fetch(s.base + '/api/collab/live?since=1'); if (r.status === 200) break; await new Promise(x => setTimeout(x, 10)); }
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).title, 'live edit');
+    w.close();
+  });
+
+  test('X-Map-Rev is readable cross-origin when an origin is allowed', async () => {
+    const s = await start({ allowedOrigin: 'https://app.example' }); started.push(s);
+    assert.equal((await put(s, 'x', { nodes: {} })).headers.get('access-control-expose-headers'), 'X-Map-Rev');
+  });
+
+  test('concurrent PATCHes all land', async () => {
+    const s = await start(); started.push(s);
+    await put(s, 'many', { nodes: {} });
+    await Promise.all(Array.from({ length: 10 }, (_, i) => fetch(s.base + '/api/collab/many', { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Edit-Token': 't' },
+      body: JSON.stringify({ ops: [{ t: 'node', id: 'n' + i, n: { text: 'x' } }] }) })));
+    const r = await fetch(s.base + '/api/collab/many');
+    assert.equal(Object.keys((await r.json()).nodes).length, 10);
+    assert.equal(r.headers.get('x-map-rev'), '11');
+  });
+
+  test('a room made with X-Room-Socket: off refuses the live socket', async () => {
+    const s = await start(); started.push(s);
+    assert.equal((await put(s, 'quiet', { nodes: {} }, { 'X-Room-Socket': 'off' })).status, 200);
+    // Closed if it does open: a leaked socket would hold the server until the idle timeout.
+    await assert.rejects(dial(s, 'quiet').then(({ w }) => w.close()), /refused/);
+  });
+
+  test('a signed-in stranger cannot take over a map published with an edit token', async () => {
+    const s = await start(); started.push(s);
+    await put(s, 'mine', { title: 'mine', nodes: {} });
+    const jwt = await signJWT({ sub: 'gitlab:h:9', login: 'eve' }, SECRET, 600);
+    const r = await fetch(s.base + '/api/collab/mine', { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + jwt }, body: '{"nodes":{}}' });
+    assert.equal(r.status, 403);
+  });
+
+  test('a map uploaded over the socket in full-size parts, quotes and all, reads back whole over HTTP', async () => {
+    const s = await start(); started.push(s);
+    const { w } = await dial(s, 'big');
+    const map = { nodes: { n: { text: '"'.repeat(700_000) } } }, text = JSON.stringify({ t: 'snapshot', map });
+    const n = Math.ceil(text.length / 1_000_000);
+    assert.ok(n > 1);
+    for (let i = 0; i < n; i++) w.send(JSON.stringify({ t: 'part', k: 'snapshot', id: 'u1', i, n, d: text.slice(i * 1_000_000, (i + 1) * 1_000_000) }));
+    let r; for (let i = 0; i < 100; i++) { r = await fetch(s.base + '/api/collab/big'); if (r.status === 200) break; await new Promise(x => setTimeout(x, 20)); }
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), map);
+    w.close();
+  });
+});
