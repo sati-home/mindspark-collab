@@ -109,3 +109,14 @@ describe('session: instance origin case', () => {
     assert.equal(net.calls[0].url, 'https://gitlab.example/api/v4/user', 'the forge is called on the normalised origin');
   });
 });
+
+// /api/session takes a body before anyone is identified. Trimming trailing
+// slashes with /\/+$/ is quadratic on a long run of slashes that does not end
+// the string, and one such request blocked the whole process.
+test('a long run of slashes in the instance is refused without blocking the process', async () => {
+  const session = createSession({ secret: 's', allowedInstances: ['https://gitlab.example'] });
+  const t = performance.now();
+  const r = await session({ forge: 'gitlab', token: 't', instance: '/'.repeat(100_000) + 'x' });
+  assert.equal(r.status, 400);
+  assert.ok(performance.now() - t < 1000, 'took ' + Math.round(performance.now() - t) + ' ms');
+});

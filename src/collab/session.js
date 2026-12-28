@@ -4,7 +4,9 @@
 // (GitHub id 1 vs GitLab id 1) can never be the same person by accident.
 import { signJWT, verifyJWT } from '../../upstream/auth-core.js';
 
-const strip = s => String(s || '').replace(/\/+$/, '');
+// Without trailing slashes. A loop, not /\/+$/: that regex is quadratic on a
+// long run of slashes, and the instance comes from an unauthenticated body.
+export const strip = s => { s = String(s || ''); let n = s.length; while (n > 0 && s[n - 1] === '/') n--; return s.slice(0, n); };
 
 export const FORGES = {
   github: {

@@ -6,7 +6,7 @@ import { mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createApp } from './app.js';
 import { openStorage } from './storage.js';
-import { createSession } from './session.js';
+import { createSession, strip } from './session.js';
 
 export function configFromEnv(env = process.env) {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');   // the repo / image root: data/ and upstream/ live there, not next to this module
@@ -17,7 +17,7 @@ export function configFromEnv(env = process.env) {
     dataDir: env.DATA_DIR || join(root, 'data'),
     authSecret: env.AUTH_SECRET || '',
     allowedInstances: list(env.ALLOWED_INSTANCES),
-    allowedOrigin: (env.ALLOWED_ORIGIN || '').replace(/\/+$/, ''),
+    allowedOrigin: strip(env.ALLOWED_ORIGIN),
     publicDir: env.PUBLIC_DIR || join(root, 'upstream', 'public'),
     trustProxy: /^(1|true|yes)$/i.test(env.TRUST_PROXY || ''),
     requireIdentity: /^(1|true|yes)$/i.test(env.REQUIRE_IDENTITY || ''),
@@ -33,7 +33,7 @@ export function configFromEnv(env = process.env) {
   if (!Number.isInteger(port) || port <= 0 || port >= 65536) throw new Error('PORT must be an integer between 1 and 65535');
   cfg.allowedInstances = cfg.allowedInstances.map(o => {
     let u; try { u = new URL(o); } catch { throw new Error('ALLOWED_INSTANCES: not an origin: ' + o); }
-    if (u.origin.toLowerCase() !== o.replace(/\/+$/, '').toLowerCase()) throw new Error('ALLOWED_INSTANCES: use bare origins: ' + o);
+    if (u.origin.toLowerCase() !== strip(o).toLowerCase()) throw new Error('ALLOWED_INSTANCES: use bare origins: ' + o);
     return u.origin;   // normalised (lower-case host), as session.js compares them
   });
   return cfg;

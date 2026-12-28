@@ -54,7 +54,7 @@ export function createApp({ publicDir, storage, session, authSecret, allowedInst
     return req.socket.remoteAddress || 'unknown';
   };
   const tooMany = (res) => { res.writeHead(429, { ...SECURITY_HEADERS, ...cors, 'Retry-After': '1', 'Content-Type': 'application/json; charset=utf-8' }); res.end('{"error":"too many requests"}'); };
-  const bearer = req => { const m = String(req.headers.authorization || '').match(/^Bearer\s+(.+)$/i); return m ? m[1] : ''; };
+  const bearer = req => { const m = String(req.headers.authorization || '').match(/^Bearer\s+(\S.*)$/i); return m ? m[1] : ''; };
   const root = resolve(publicDir);
   const env = { AUTH_SECRET: authSecret };
   // Vary: Origin so a shared cache never hands one origin's answer to another;
